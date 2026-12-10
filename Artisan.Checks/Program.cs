@@ -103,4 +103,10 @@ Check("List names match exactly ignoring case and detect ambiguity", () =>
     True(names.Count(x => ListNameCommand.Matches(x, "RETAINER-MAIN")) == 2);
     True(!ListNameCommand.Matches("retainer-main", "retainer"));
 });
+Check("Upstream repeat command wins unless the list name is quoted", () =>
+{
+    foreach (var command in new[] { "repeat", "repeat start", "repeat stop", "REPEAT start" })
+        True(ListNameCommand.GetListName(command) == null);
+    True(ListNameCommand.GetListName("\"repeat\"") == "repeat");
+});
 Console.WriteLine($"{passed} checks passed.");

@@ -13,7 +13,7 @@ internal static class ListNameCommand
             return args[1..^1].Trim();
 
         var first = args.Split(' ', 2)[0].ToLowerInvariant();
-        return first is "lists" or "macros" or "endurance" or "settings"
+        return first is "lists" or "macros" or "endurance" or "repeat" or "settings"
             or "workshop" or "workshops" or "builder" or "sim" or "automode"
             ? null : args;
     }
