@@ -1,13 +1,12 @@
 ﻿using Artisan.Autocraft;
+using Artisan.CraftingLogic;
 using Artisan.GameInterop;
 using Artisan.RawInformation;
 using Artisan.RawInformation.Character;
-using Artisan.UI;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Game.Text.SeStringHandling.Payloads;
 using ECommons;
-using ECommons.Automation;
 using ECommons.Automation.LegacyTaskManager;
 using ECommons.Automation.UIInput;
 using ECommons.DalamudServices;
@@ -22,6 +21,7 @@ using Lumina.Excel.Sheets;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using static Artisan.UI.ListEditor;
 using static ECommons.GenericHelpers;
 
@@ -75,6 +75,10 @@ namespace Artisan.CraftingLists
         public bool TidyAfter = true;
 
         public bool OnlyRestockNonCrafted = false;
+
+        /// <summary>Crafted ingredients the player has said they will get themselves, so the list isn't expected to make them.</summary>
+        public HashSet<uint> SuppliedItems { get; set; } = new();
+
         public bool IsPremade { get; set; } = false;
 
         [NonSerialized]
@@ -109,7 +113,8 @@ namespace Artisan.CraftingLists
 
         public static TaskManager CLTM = new();
 
-        public static TimeSpan ListEndTime = default(TimeSpan);
+        /// <summary>Estimated time left on the list being processed. Worked out by the crafting window, from how the session is really going.</summary>
+        public static TimeSpan ListEndTime => P.cw?.ListRemaining ?? TimeSpan.Zero;
 
         public static void SortList(this NewCraftingList list)
         {
@@ -140,8 +145,11 @@ namespace Artisan.CraftingLists
                 orderCheck.RecipeDepth = maxDepth;
                 orderCheck.ListQuantity = item.Quantity;
                 orderCheck.ops = item.ListItemOptions ?? new ListItemOptions();
+                Svc.Log.Debug($"Recipe {r.ItemResult.Value.Name} has depth {orderCheck.RecipeDepth}");
                 order.Add(orderCheck);
             }
+
+            Svc.Log.Debug(JsonSerializer.Serialize(order, new JsonSerializerOptions { WriteIndented = true, IncludeFields = true }));
 
             foreach (var ord in order.OrderBy(x => x.RecipeDepth).ThenBy(x => x.RecipeDiff).ThenBy(x => x.CraftType).ThenBy(x => x.RecID))
             {
@@ -168,7 +176,7 @@ namespace Artisan.CraftingLists
         {
             var rng = new Random();
             var proposedRNG = rng.Next(100, 50000);
-            while (P.Config.NewCraftingLists.Where(x => x.ID == proposedRNG).Any())
+            while (P.Config.NewCraftingLists.Any(x => x.ID == proposedRNG))
             {
                 proposedRNG = rng.Next(100, 50000);
             }
@@ -179,18 +187,22 @@ namespace Artisan.CraftingLists
         public static Dictionary<uint, int> ListMaterials(this NewCraftingList list)
         {
             var output = new Dictionary<uint, int>();
+            // Entries made before options existed get them here; saved once at the end rather than for each one
+            var filledIn = false;
             foreach (var item in list.Recipes)
             {
                 if (item.ListItemOptions == null)
                 {
                     item.ListItemOptions = new ListItemOptions();
-                    P.Config.Save();
+                    filledIn = true;
                 }
                 if (item.ListItemOptions.Skipping || item.Quantity == 0) continue;
                 Recipe r = LuminaSheets.RecipeSheet[item.ID];
-                CraftingListHelpers.AddRecipeIngredientsToList(r, ref output, false, list);
+                CraftingListHelpers.AddRecipeIngredientsToList(r, ref output, false, list, item.Quantity);
             }
 
+            if (filledIn)
+                P.Config.Save();
             return output;
         }
 
@@ -338,7 +350,6 @@ namespace Artisan.CraftingLists
                     var currentRecipe = selectedList.ExpandedList[CurrentIndex];
                     while (currentRecipe == selectedList.ExpandedList[CurrentIndex])
                     {
-                        ListEndTime = ListEndTime.Subtract(CraftingListUI.GetCraftDuration(currentRecipe, type == PreCrafting.CraftType.Quick)).Subtract(TimeSpan.FromSeconds(1));
                         CurrentIndex++;
                         if (CurrentIndex == selectedList.ExpandedList.Count)
                             return;
@@ -352,12 +363,11 @@ namespace Artisan.CraftingLists
                 int numMats = !selectedList.SkipLiteral && Materials.TryGetValue(recipe.ItemResult.RowId, out var listMats) ? listMats : selectedList.ExpandedList.Count(x => LuminaSheets.RecipeSheet[x].ItemResult.RowId == ItemId) * recipe.AmountResult;
                 if (numMats <= CraftingListUI.NumberOfIngredient(recipe.ItemResult.RowId))
                 {
-                    DuoLog.Information($"Skipping {recipe.ItemResult.Value.Name.ToDalamudString()} due to having enough in inventory [Skip Items you already have enough of]");
+                    DuoLog.Information(string.Format(ListsStrings.SkippingXDueToHavingEnoughIn, recipe.ItemResult.Value.Name.ToDalamudString()));
 
                     var currentRecipe = selectedList.ExpandedList[CurrentIndex];
                     while (currentRecipe == selectedList.ExpandedList[CurrentIndex])
                     {
-                        ListEndTime = ListEndTime.Subtract(CraftingListUI.GetCraftDuration(currentRecipe, type == PreCrafting.CraftType.Quick)).Subtract(TimeSpan.FromSeconds(1));
                         CurrentIndex++;
                         if (CurrentIndex == selectedList.ExpandedList.Count)
                             return;
@@ -369,12 +379,11 @@ namespace Artisan.CraftingLists
 
             if (!HasItemsForRecipe(CraftingListUI.CurrentProcessedItem) && (preparing || !isCrafting))
             {
-                DuoLog.Error($"Insufficient materials for {recipe.ItemResult.Value.Name}. Moving on.");
+                DuoLog.Error(string.Format(ListsStrings.InsufficientMaterialsForXMovingOn, recipe.ItemResult.Value.Name));
                 var currentRecipe = selectedList.ExpandedList[CurrentIndex];
 
                 while (currentRecipe == selectedList.ExpandedList[CurrentIndex])
                 {
-                    ListEndTime = ListEndTime.Subtract(CraftingListUI.GetCraftDuration(currentRecipe, type == PreCrafting.CraftType.Quick)).Subtract(TimeSpan.FromSeconds(1));
                     CurrentIndex++;
                     if (CurrentIndex == selectedList.ExpandedList.Count)
                         return;
@@ -402,12 +411,11 @@ namespace Artisan.CraftingLists
 
             if (Svc.Objects.LocalPlayer.Level < recipe.RecipeLevelTable.Value.ClassJobLevel - 5 && Svc.Objects.LocalPlayer.ClassJob.RowId == recipe.CraftType.Value.RowId + 8 && !isCrafting && !preparing)
             {
-                DuoLog.Error($"Insufficient level for {recipe.ItemResult.Value.Name}. Moving on.");
+                DuoLog.Error(string.Format(ListsStrings.InsufficientLevelForXMovingOn, recipe.ItemResult.Value.Name));
                 var currentRecipe = selectedList.ExpandedList[CurrentIndex];
 
                 while (currentRecipe == selectedList.ExpandedList[CurrentIndex])
                 {
-                    ListEndTime = ListEndTime.Subtract(CraftingListUI.GetCraftDuration(currentRecipe, type == PreCrafting.CraftType.Quick)).Subtract(TimeSpan.FromSeconds(1));
                     CurrentIndex++;
                     if (CurrentIndex == selectedList.ExpandedList.Count)
                         return;
@@ -491,11 +499,10 @@ namespace Artisan.CraftingLists
                         }
                         else
                         {
-                            DuoLog.Error($"For some reason tried to quick synth 0 of {recipe.ItemResult.Value.Name}. Skipping.");
+                            DuoLog.Error(string.Format(ListsStrings.ForSomeReasonTriedToQuickSynth, recipe.ItemResult.Value.Name));
                             var currentRecipe = selectedList.ExpandedList[CurrentIndex];
                             while (currentRecipe == selectedList.ExpandedList[CurrentIndex])
                             {
-                                ListEndTime = ListEndTime.Subtract(CraftingListUI.GetCraftDuration(currentRecipe, type == PreCrafting.CraftType.Quick)).Subtract(TimeSpan.FromSeconds(1));
                                 CurrentIndex++;
                                 if (CurrentIndex == selectedList.ExpandedList.Count)
                                     return;
@@ -504,8 +511,12 @@ namespace Artisan.CraftingLists
                     }
                     else if (type == PreCrafting.CraftType.Normal)
                     {
+                        // Set to quick synth but never crafted: this craft unlocks quick synthesis, so it only needs to finish
+                        var unlocking = CraftingProcessor.UnlocksQuickSynth(recipe, options?.NQOnly ?? false);
                         CLTM.DelayNext((int)(Math.Min(P.Config.ListCraftThrottle2, 2) * 1000));
                         CLTM.Enqueue(() => SetIngredients(), "SettingIngredients");
+                        if (unlocking)
+                            CLTM.Enqueue(() => StartUnlockingQuickSynth(recipe), "ListUnlockQuickSynth");
                         CLTM.Enqueue(() => Operations.RepeatActualCraft(), "ListCraft");
                         CLTM.Enqueue(() => Crafting.CurState is Crafting.State.InProgress or Crafting.State.QuickCraft, 2000, "ListNormalWaitStart");
                         return;
@@ -514,6 +525,13 @@ namespace Artisan.CraftingLists
                 }
 
             }
+        }
+
+        /// <summary>Says why this craft isn't a quick synth, and has it made with the Progress Only solver.</summary>
+        internal static void StartUnlockingQuickSynth(Recipe recipe)
+        {
+            DuoLog.Information(string.Format(CraftingStrings.CraftingXOnceToUnlockQuickSynth, recipe.ItemResult.Value.Name.ToDalamudString()));
+            CraftingProcessor.UseProgressOnlyForNextCraft(recipe.RowId);
         }
 
         private static int CheckWhatExpected(NewCraftingList selectedList, Recipe recipe, int count)
@@ -558,7 +576,19 @@ namespace Artisan.CraftingLists
             return count;
         }
 
-        public static unsafe bool SetIngredients(EnduranceIngredients[]? setIngredients = null, uint? debugOverride = null)
+        /// <summary>Prefers an NQ stack so HQ items are kept; otherwise takes the first stack offered.</summary>
+        private static int ChooseIngredientCandidate(IReadOnlyList<IngredientCandidate> candidates)
+        {
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                if (!candidates[i].IsHq)
+                    return i;
+            }
+
+            return candidates.Count > 0 ? 0 : -1;
+        }
+
+        public static unsafe bool SetIngredients(EnduranceIngredients[]? setIngredients = null)
         {
             var recipe = Operations.GetSelectedRecipeEntry();
             if (recipe == null)
@@ -597,27 +627,26 @@ namespace Artisan.CraftingLists
 
                             if (node->Component->GetNodeById(7)->IsVisible()) //11
                             {
-                                var ingredient = LuminaSheets.RecipeSheet.Values.Where(x => x.RowId == Endurance.RecipeID).FirstOrDefault().Ingredients().ElementAt((int)i).Item;
-
-                                var btn = node->Component->GetNodeById(5)->GetAsAtkComponentButton();// UldManager.NodeList[14]->GetAsAtkComponentButton();
-
-                                try
+                                // This ingredient needs a specific inventory stack chosen.
+                                var selector = P.IngredientSelector;
+                                if (selector == null)
                                 {
-                                    btn->ClickAddonButton((AtkComponentBase*)addon, debugOverride ?? 5, EventType.CHANGE);
-                                    PluginLog.Debug("Opening context menu to select ingredient");
-
-                                    var contextMenu = (AtkUnitBase*)Svc.GameGui.GetAddonByName("ContextIconMenu").Address;
-                                    if (contextMenu != null)
-                                    {
-                                        PluginLog.Debug($"Firing callback for context icon menu");
-                                        Callback.Fire(contextMenu, true, 0, 0, 0, ingredient.RowId, Callback.ZeroAtkValue);
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    ex.Log();
+                                    PluginLog.Warning($"Ingredient selector is unavailable, cannot choose an item for ingredient slot {i}");
+                                    continue;
                                 }
 
+                                // One-shot, so the picker still opens normally when the player clicks an ingredient themselves.
+                                selector.Chooser = candidates =>
+                                {
+                                    selector.Chooser = null;
+                                    return ChooseIngredientCandidate(candidates);
+                                };
+
+                                if (!selector.RequestSelection((int)i))
+                                {
+                                    selector.Chooser = null;
+                                    PluginLog.Debug($"Could not request item selection for ingredient slot {i}");
+                                }
                             }
                             else
                             {
