@@ -115,6 +115,7 @@ public unsafe class Artisan : IDalamudPlugin
         }
         IPC.IPC.Init();
         Feesh.Init();
+        Knightshopper.Init();
         VNavmesh.Init();
         RetainerInfo.Init();
         IngredientMarketboardSearch.Init();
@@ -151,9 +152,10 @@ public unsafe class Artisan : IDalamudPlugin
 
     private void OnLogout(int type, int code)
     {
+        P.Config.FlushSaves();
         Endurance.ToggleEndurance(false);
         CraftingListUI.Processing = false;
-        RaphaelCache.CurrentCache = [];
+        RaphaelCache.Clear();
         Crafting.CurState = Crafting.State.InvalidState;
 
         Svc.Log.Debug($"Cleared out states due to logging in/out. Type: {type}, Code: {code}");
@@ -229,6 +231,8 @@ public unsafe class Artisan : IDalamudPlugin
 
     private void OnFrameworkUpdate(IFramework framework)
     {
+        P.Config.UpdateSaving();
+
         if (!Svc.ClientState.IsLoggedIn)
         {
             Endurance.ToggleEndurance(false);
@@ -264,6 +268,7 @@ public unsafe class Artisan : IDalamudPlugin
 
     public void Dispose()
     {
+        Config?.FlushSaves();
         PluginUi.Dispose();
         Localization.Dispose();
         UI.AccentLogo.Dispose();
@@ -302,6 +307,7 @@ public unsafe class Artisan : IDalamudPlugin
         RetainerInfo.Dispose();
         IPC.IPC.Dispose();
         Feesh.Dispose();
+        Knightshopper.Dispose();
         BellPromptWindow.Cancel();
         ListPreflightWindow.StopWatchingRestock();
 
@@ -495,7 +501,7 @@ public unsafe class Artisan : IDalamudPlugin
             "settings" => OpenWindow.Main,
             "macros" => OpenWindow.Macro,
             "builder" => OpenWindow.SpecialList,
-            "workshop" => OpenWindow.FCWorkshop,
+            "workshop" or "workshops" => OpenWindow.FCWorkshop,
             "sim" => OpenWindow.Simulator,
             _ => PluginUi.OpenWindow
         };
