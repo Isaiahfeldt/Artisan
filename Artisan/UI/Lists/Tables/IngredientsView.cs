@@ -1,3 +1,4 @@
+using Artisan.Autocraft;
 using Artisan.Tasks;
 using Artisan.CraftingLists;
 using Artisan.IPC;
@@ -218,8 +219,24 @@ namespace Artisan.UI.Tables
 
         // ---------------------------------------------------------------- drawing
 
+        // Starts out unseen, as the language could have changed while the ingredients were being gathered
+        private int languageSeen = -1;
+
+        /// <summary>Ingredients keep the rows their names come from, and the table its headings, so get them again when the language changes.</summary>
+        private void RefreshLanguage()
+        {
+            if (!Localization.Changed(ref languageSeen))
+                return;
+
+            foreach (var item in ListItems)
+                item.RefreshLanguage();
+            tableColumns = null;
+            tableDirty = true;
+        }
+
         public void Draw(ref bool hqOnly)
         {
+            RefreshLanguage();
             UpdateSubcraftCounts();
 
             if (P.Config.IngredientsTableView)
@@ -320,19 +337,22 @@ namespace Artisan.UI.Tables
         private void DrawToolbar(ref bool hqOnly)
         {
             var gap = ImGui.GetStyle().ItemSpacing.X;
-            var remainingWidth = ImGuiHelpers.GetButtonSize(ListsStrings.ExportRemainingIngredientsAsPlainText).X;
-            var requiredWidth = ImGuiHelpers.GetButtonSize(ListsStrings.ExportRequiredIngredientsAsPlainText).X;
+            var sends = SendActions(null);
+            var buttons = ImGuiHelpers.GetButtonSize(ListsStrings.ExportMenu).X + gap;
+            if (sends.Count > 0)
+                buttons += ImGuiHelpers.GetButtonSize(ListsStrings.SendTo).X + gap;
             var avail = ImGui.GetContentRegionAvail().X;
-            var inline = avail - remainingWidth - requiredWidth - gap * 2f >= Theme.Px(160f);
+            var inline = avail - buttons >= Theme.Px(160f);
 
-            Widgets.SearchBox("###ingredientSearch", CommonStrings.Search, ref search, inline ? avail - remainingWidth - requiredWidth - gap * 2f : avail, 100);
+            Widgets.SearchBox("###ingredientSearch", CommonStrings.Search, ref search, inline ? avail - buttons : avail, 100);
             if (inline) ImGui.SameLine(0, gap);
 
-            if (ImGui.Button(ListsStrings.ExportRemainingIngredientsAsPlainText))
-                Export(rows.Where(r => r.Remaining > 0).Select(r => (r.Remaining, r.Item)), ListsStrings.RemainingItemsCopiedToClipboard, ListsStrings.NoItemsRemainingToBeCopied);
-            ImGui.SameLine(0, gap);
-            if (ImGui.Button(ListsStrings.ExportRequiredIngredientsAsPlainText))
-                Export(rows.Where(r => r.Item.Required > 0).Select(r => (r.Item.Required, r.Item)), ListsStrings.RequiredItemsCopiedToClipboard, ListsStrings.NoItemsRequiredToBeCopied);
+            DrawActionMenu(ListsStrings.ExportMenu, "export", ExportActions());
+            if (sends.Count > 0)
+            {
+                ImGui.SameLine(0, gap);
+                DrawActionMenu(ListsStrings.SendTo, "sendAll", sends);
+            }
 
             Widgets.ToggleSwitchLabeled(ListsStrings.OnlyShowHQCrafts, ref hqOnly);
             ImGuiComponents.HelpMarker(RetainerInfo.ATools ? ListsStrings.HQCountsInventoryAndRetainerHelp : ListsStrings.HQCountsInventoryOnlyHelp);
@@ -365,6 +385,54 @@ namespace Artisan.UI.Tables
             Notify.Success(done);
         }
 
+        private static void DrawActionMenu(string label, string id, List<(string Label, string Help, Action Run)> actions)
+        {
+            var popupId = $"###{id}Menu";
+            if (ImGui.Button($"{label}###{id}"))
+                ImGui.OpenPopup(popupId);
+
+            using var popup = ImRaii.Popup(popupId);
+            if (!popup)
+                return;
+
+            foreach (var action in actions)
+            {
+                if (ImGui.Selectable(action.Label))
+                    action.Run();
+                if (action.Help.Length > 0 && ImGui.IsItemHovered())
+                    ImGuiEx.Tooltip(action.Help);
+            }
+        }
+
+        private List<(string Label, string Help, Action Run)> ExportActions() =>
+        [
+            (ListsStrings.ExportRemainingIngredientsAsPlainText, string.Empty, () => Export(ListItems.Where(x => x.Remaining > 0).Select(x => (x.Remaining, x)),
+                ListsStrings.RemainingItemsCopiedToClipboard, ListsStrings.NoItemsRemainingToBeCopied)),
+            (ListsStrings.ExportRequiredIngredientsAsPlainText, string.Empty, () => Export(ListItems.Where(x => x.Required > 0).Select(x => (x.Required, x)),
+                ListsStrings.RequiredItemsCopiedToClipboard, ListsStrings.NoItemsRequiredToBeCopied)),
+        ];
+
+        /// <param name="section">Null for the whole list.</param>
+        private List<(string Label, string Help, Action Run)> SendActions(Section? section)
+        {
+            var actions = new List<(string Label, string Help, Action Run)>(2);
+            if (section is (null or Section.Gathered) && GatherChill.IsEnabled())
+                actions.Add((ListsStrings.SendRemainingToGatherChill, ListsStrings.ReplacesGatherChillsGatherListWithAll, SendToGatherChill));
+            if (section is (null or Section.Fishing) && Feesh.IsEnabled())
+                actions.Add((ListsStrings.SendRemainingToFeesh, ListsStrings.HasFeeshCatchAllRemainingFishThey, SendToFeesh));
+            if (Knightshopper.CanImport && KnightshopperItems(section).Any())
+                actions.Add((ListsStrings.AddAllToKnightshopperList, section is null ? ListsStrings.AddEverythingToKnightshopperListHelp : ListsStrings.AddAllToKnightshopperListHelp,
+                    () => Knightshopper.OpenImportPreview(list.Name ?? string.Empty, KnightshopperItems(section).ToArray())));
+            return actions;
+        }
+
+        // Whole list leaves out crafted items, as their ingredients are already included
+        private IEnumerable<(uint ItemId, uint Amount)> KnightshopperItems(Section? section)
+            => rows.Where(r => (section is null ? r.Section != Section.Crafted : r.Section == section) && r.Item.Sources.Contains(4))
+                .Select(r => (r.Item.Data.RowId, Amount: r.Section is Section.NotOnList or Section.Supplied ? r.Short : r.Remaining))
+                .Where(x => x.Amount > 0)
+                .Select(x => (x.RowId, (uint)x.Amount));
+
         /// <summary>A collapsible group of ingredients, with the bulk action for that kind of ingredient in its header.</summary>
         private void DrawSection(Section section, List<Row> inSection)
         {
@@ -375,16 +443,12 @@ namespace Artisan.UI.Tables
             var sortable = section is Section.Gathered or Section.Fishing;
             var sortWidth = sortable ? ImGui.CalcTextSize(ListsStrings.SortByLocation).X + Theme.Px(Theme.Space.Md) * 2f + ImGui.GetStyle().ItemSpacing.X : 0f;
 
-            string? action = section switch
-            {
-                Section.Gathered when GatherChill.IsEnabled() => ListsStrings.SendRemainingToGatherChill,
-                Section.Fishing when Feesh.IsEnabled() => ListsStrings.SendRemainingToFeesh,
-                Section.NotOnList when CanEditList => ListsStrings.AddAllAsSubcrafts,
-                _ => null,
-            };
+            string? action = section == Section.NotOnList && CanEditList ? ListsStrings.AddAllAsSubcrafts : null;
             var actionWidth = action is null ? 0f : ImGuiHelpers.GetButtonSize(action).X + ImGui.GetStyle().ItemSpacing.X;
+            var sends = SendActions(section);
+            var sendWidth = sends.Count == 0 ? 0f : ImGuiHelpers.GetButtonSize(ListsStrings.SendTo).X + ImGui.GetStyle().ItemSpacing.X;
 
-            var size = new Vector2(ImGui.GetContentRegionAvail().X - actionWidth - sortWidth, ImGui.GetFrameHeight());
+            var size = new Vector2(ImGui.GetContentRegionAvail().X - actionWidth - sendWidth - sortWidth, ImGui.GetFrameHeight());
             var pos = ImGui.GetCursorScreenPos();
             if (ImGui.InvisibleButton($"###section{section}", size))
             {
@@ -460,18 +524,15 @@ namespace Artisan.UI.Tables
             {
                 ImGui.SameLine();
                 if (ImGui.Button($"{action}###sectionAction{section}"))
-                {
-                    if (section == Section.Gathered) SendToGatherChill();
-                    else if (section == Section.Fishing) SendToFeesh();
-                    else pendingAdd = inSection.Where(r => r.Short > 0).Select(r => (r.Item.Data.RowId, r.Short)).ToList();
-                }
+                    pendingAdd = inSection.Where(r => r.Short > 0).Select(r => (r.Item.Data.RowId, r.Short)).ToList();
                 if (ImGui.IsItemHovered())
-                    ImGuiEx.Tooltip(section switch
-                    {
-                        Section.Gathered => ListsStrings.ReplacesGatherChillsGatherListWithAll,
-                        Section.Fishing => ListsStrings.HasFeeshCatchAllRemainingFishThey,
-                        _ => ListsStrings.NotOnListHelp,
-                    });
+                    ImGuiEx.Tooltip(ListsStrings.NotOnListHelp);
+            }
+
+            if (sends.Count > 0)
+            {
+                ImGui.SameLine();
+                DrawActionMenu(ListsStrings.SendTo, $"sectionSend{section}", sends);
             }
 
             if (!open)
@@ -532,7 +593,7 @@ namespace Artisan.UI.Tables
             if (!HasZone(item))
                 return (true, 0, string.Empty, string.Empty);
             var zone = item.GatherZone;
-            return (false, zone.ExVersion.RowId, zone.PlaceNameRegion.ValueNullable?.Name.ToString() ?? string.Empty, zone.PlaceName.Value.Name.ToString());
+            return (false, zone.ExVersion.RowId, zone.PlaceNameRegion.IsValid ? zone.PlaceNameRegion.Localized().Name.ToString() : string.Empty, zone.PlaceName.Localized().Name.ToString());
         }
 
         /// <summary>A small heading over one zone's gathered ingredients: a map pin, the zone, its region, and a count.</summary>
@@ -547,9 +608,9 @@ namespace Artisan.UI.Tables
                 ImGui.TextUnformatted((HasZone(item) ? FontAwesomeIcon.MapMarkerAlt : FontAwesomeIcon.Question).ToIconString());
             }
             ImGui.SameLine(0, Theme.Px(Theme.Space.Sm));
-            ImGui.TextUnformatted(HasZone(item) ? item.GatherZone.PlaceName.Value.Name.ToString() : ListsStrings.LocationUnknown);
+            ImGui.TextUnformatted(HasZone(item) ? item.GatherZone.PlaceName.Localized().Name.ToString() : ListsStrings.LocationUnknown);
 
-            var region = HasZone(item) ? item.GatherZone.PlaceNameRegion.ValueNullable?.Name.ToString() ?? string.Empty : string.Empty;
+            var region = HasZone(item) && item.GatherZone.PlaceNameRegion.IsValid ? item.GatherZone.PlaceNameRegion.Localized().Name.ToString() : string.Empty;
             var suffix = region.Length > 0 ? $"{region} · {count}" : count.ToString();
             ImGui.SameLine(0, Theme.Px(Theme.Space.Sm));
             using (ImRaii.PushColor(ImGuiCol.Text, muted))
@@ -711,7 +772,7 @@ namespace Artisan.UI.Tables
             if (row.ListMakes > 0)
                 detail = $"{string.Format(ListsStrings.ListCraftsX, row.ListMakes)} · {detail}";
             if (item.GatherZone.RowId != 1)
-                detail += $" · {item.GatherZone.PlaceName.Value.Name}";
+                detail += $" · {item.GatherZone.PlaceName.Localized().Name}";
             if (item.UsedInCrafts.Count > 0)
                 detail += $" · {ListsStrings.UsedToCraft}: {string.Join(", ", item.UsedInCrafts.Select(u => u.NameOfRecipe()))}";
 
@@ -932,6 +993,7 @@ namespace Artisan.UI.Tables
             DrawGatherChill(item);
             DrawGatherItem(item);
             DrawFeesh(item);
+            DrawKnightshopper(item);
             DrawSearchItem(item);
             DrawItemVendorLookup(item);
             DrawMonsterLootLookup(item);
@@ -1210,6 +1272,24 @@ namespace Artisan.UI.Tables
             {
                 ImGui.TextDisabled(ListsStrings.GatherWithGatherbuddyPleaseInstallGatherbuddy);
             }
+        }
+
+        private void DrawKnightshopper(Ingredient item)
+        {
+            if (Knightshopper.IsBuying)
+            {
+                if (ImGui.Selectable(ListsStrings.StopKnightshopper))
+                    Knightshopper.Cancel();
+            }
+            else if (Knightshopper.CanBuy && item.Remaining > 0 && Vendors.Sells(item.Data.RowId) && !CraftingListUI.Processing && !Endurance.Enable)
+            {
+                foreach (var (currency, name) in Knightshopper.CurrenciesFor(item.Data.RowId))
+                    if (ImGui.Selectable(string.Format(ListsStrings.BuyWithKnightshopper, name)))
+                        Knightshopper.Buy(currency, item.Data.RowId, (uint)(item.Inventory + item.Remaining), item.Remaining);
+            }
+
+            if (Knightshopper.CanImport && item.Remaining > 0 && Vendors.Sells(item.Data.RowId) && ImGui.Selectable(ListsStrings.AddToKnightshopperList))
+                Knightshopper.OpenImportPreview(list.Name ?? string.Empty, [(item.Data.RowId, (uint)item.Remaining)]);
         }
 
         private static void DrawFeesh(Ingredient item)

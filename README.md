@@ -15,7 +15,7 @@ Repo Url:
 
 ## Upstream 5.0 integration
 
-The fork follows upstream 5.0.2 with version **5.0.2.1**. Ctrl-click and the in-game marketboard context-menu shortcut work in both ingredient cards and the ingredient table. Searches are filled only; submit manually. Shift-click copying and named-list commands are retained. The new `/artisan repeat` command takes precedence over list-name lookup; use `/artisan "repeat"` for a list with that name.
+The fork follows upstream 5.0.3 with version **5.0.3.1**. Ctrl-click and the in-game marketboard context-menu shortcut work in both ingredient cards and the ingredient table. Searches are filled only; submit manually. Shift-click copying and named-list commands are retained. The new `/artisan repeat` command takes precedence over list-name lookup; use `/artisan "repeat"` for a list with that name.
 
 ## Open a crafting list by name
 
