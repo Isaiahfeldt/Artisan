@@ -15,7 +15,7 @@ Repo Url:
 
 ## Upstream 5.0 integration
 
-The fork follows upstream 5.0.3 with version **5.0.3.1**. Ctrl-click and the in-game marketboard context-menu shortcut work in both ingredient cards and the ingredient table. Searches are filled only; submit manually. Shift-click copying and named-list commands are retained. The new `/artisan repeat` command takes precedence over list-name lookup; use `/artisan "repeat"` for a list with that name.
+The fork follows upstream 5.0.3 with version **5.0.3.2**. Ctrl-click and the in-game marketboard context-menu shortcut work in both ingredient cards and the ingredient table, and now submit the search automatically (see below). Shift-click copying and named-list commands are retained. The new `/artisan repeat` command takes precedence over list-name lookup; use `/artisan "repeat"` for a list with that name.
 
 ## Open a crafting list by name
 
@@ -25,9 +25,17 @@ Existing commands keep priority. Quote a list name that overlaps a command, for 
 
 ## Ingredient marketboard shortcut
 
-Version **4.0.5.26** removes the toggle. **Ctrl+left-click** an ingredient name, or right-click it and choose **Search in game marketboard**, to open a nearby marketboard (or use an already-open one) and fill the ingredient name. **Press Enter or click Search yourself.** There is no automatic keypress, custom Search-button event dispatch, or direct search-state write.
+**Ctrl+left-click** an ingredient name, or right-click it and choose **Search in game marketboard**. Artisan opens a nearby marketboard (or uses the one already open), closes any item listing you are looking at, fills in the ingredient name, and runs the search. Shift-click and Ctrl+Shift-click still copy the name.
 
-Shift-click and Ctrl+Shift-click retain name copying. When the shortcut is unavailable, hover the context-menu entry for the reason. Build and 16 request/shortcut checks pass; the simpler open-and-fill behavior follows the portion previously confirmed working in-game.
+Version **5.0.3.2** brings back automatic search with a different method from the earlier attempts that crashed:
+
+- It closes an open listing with the window's own hide call, then waits until the search window has been ready for 200 ms before touching it. It only closes listings that belong to the marketboard search window.
+- It fills the name with the text box's normal API, capped at the box's 40-character limit.
+- It runs the search through the game's own `AddonItemSearch.SetModeFilter` and `RunSearch`, as bound by the FFXIVClientStructs that ships with Dalamud. This is the same sequence HaselTweaks' "Search the markets" uses. There is no hand-written signature, no raw string or agent writes, no synthesized button event, and no simulated keypress.
+
+To go back to fill-only, right-click an ingredient and untick **Submit marketboard search automatically**; you then press Enter yourself.
+
+In-game validation is pending for: search with the board already open, search after walking up to a board, Ctrl+click while a listing is open, and a name longer than 40 characters.
 
 Custom repository URL:
 

@@ -232,6 +232,7 @@ namespace Artisan
         [NonSerialized]
         public TrackConditions DebugTrackConditions = new TrackConditions();
         public bool DebugTrackConditionData = false;
+        public bool MarketboardAutoSubmit = true;
 
         [NonSerialized]
         public readonly DirectoryInfo ConfigDirectory;

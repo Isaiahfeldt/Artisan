@@ -685,7 +685,7 @@ namespace Artisan.UI.Tables
                 HandleIngredientClick(item);
             }
             var rowHovered = ImGui.IsItemHovered();
-            if (rowHovered) ImGuiEx.Tooltip("Ctrl+left-click: fill in-game marketboard. Shift+left-click: copy name. Submit search manually.");
+            if (rowHovered) ImGuiEx.Tooltip("Ctrl+left-click: search the in-game marketboard. Shift+left-click: copy name.");
             if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
                 ImGui.OpenPopup(popupId);
 
@@ -978,10 +978,22 @@ namespace Artisan.UI.Tables
             {
                 ImGui.TextDisabled("Search in game marketboard");
                 if (ImGui.IsItemHovered()) ImGuiEx.Tooltip(reason);
-                return;
             }
-            if (ImGui.Selectable("Search in game marketboard"))
+            else if (ImGui.Selectable("Search in game marketboard"))
                 IngredientMarketboardSearch.Start(item.Data);
+            DrawMarketboardAutoSubmitToggle();
+        }
+
+        private static void DrawMarketboardAutoSubmitToggle()
+        {
+            var autoSubmit = P.Config.MarketboardAutoSubmit;
+            if (ImGui.Checkbox("Submit marketboard search automatically", ref autoSubmit))
+            {
+                P.Config.MarketboardAutoSubmit = autoSubmit;
+                P.Config.Save();
+            }
+            if (ImGui.IsItemHovered())
+                ImGuiEx.Tooltip("When off, Artisan only fills in the name and you press Enter yourself.");
         }
 
         private void DrawMenu(string popupId, Ingredient item)
