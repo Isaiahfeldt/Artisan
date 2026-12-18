@@ -11,50 +11,93 @@ void Expect(MarketboardSearchStep actual, MarketboardSearchStep expected)
 }
 void True(bool value) { if (!value) throw new Exception("Assertion failed"); }
 MarketboardSearchRequest Start() { var r = new MarketboardSearchRequest(); r.Start(0); return r; }
-Check("Idle request takes no action", () => Expect(new MarketboardSearchRequest().Next(0, true, false, true, true), MarketboardSearchStep.Idle));
-Check("Open marketboard searches once without retargeting", () =>
+// Next(now, contextValid, listingOpen, searchReady, boardAvailable, canInteract)
+const long S = MarketboardSearchRequest.SettleMs;
+Check("Idle request takes no action", () => Expect(new MarketboardSearchRequest().Next(0, true, false, false, true, true), MarketboardSearchStep.Idle));
+Check("Open marketboard waits to settle, then searches once without retargeting", () =>
 {
-    var r = Start(); Expect(r.Next(1, true, true, false, false), MarketboardSearchStep.FillSearch);
-    Expect(r.Next(2, true, true, false, false), MarketboardSearchStep.Idle);
+    var r = Start(); Expect(r.Next(1, true, false, true, false, false), MarketboardSearchStep.Wait);
+    Expect(r.Next(1 + S - 1, true, false, true, false, false), MarketboardSearchStep.Wait);
+    Expect(r.Next(1 + S, true, false, true, false, false), MarketboardSearchStep.FillSearch);
+    True(!r.Pending);
+    Expect(r.Next(2 + S, true, false, true, false, false), MarketboardSearchStep.Idle);
+});
+Check("Search window that stops being ready restarts the settle wait", () =>
+{
+    var r = Start(); r.Next(1, true, false, true, false, false);
+    Expect(r.Next(50, true, false, false, false, false), MarketboardSearchStep.Wait);
+    Expect(r.Next(1 + S, true, false, true, false, false), MarketboardSearchStep.Wait);
+    Expect(r.Next(1 + 2 * S, true, false, true, false, false), MarketboardSearchStep.FillSearch);
+});
+Check("An open listing is closed before searching", () =>
+{
+    var r = Start(); Expect(r.Next(1, true, true, true, false, false), MarketboardSearchStep.CloseListing);
+    True(r.Pending);
+    Expect(r.Next(2, true, false, true, false, false), MarketboardSearchStep.Wait);
+    Expect(r.Next(2 + S, true, false, true, false, false), MarketboardSearchStep.FillSearch);
+});
+Check("Listing close is not spammed and is retried if it stays open", () =>
+{
+    var r = Start(); Expect(r.Next(1, true, true, true, false, false), MarketboardSearchStep.CloseListing);
+    Expect(r.Next(2, true, true, true, false, false), MarketboardSearchStep.Wait);
+    Expect(r.Next(1 + MarketboardSearchRequest.CloseRetryMs - 1, true, true, true, false, false), MarketboardSearchStep.Wait);
+    Expect(r.Next(1 + MarketboardSearchRequest.CloseRetryMs, true, true, true, false, false), MarketboardSearchStep.CloseListing);
+});
+Check("Search never runs while a listing is still open", () =>
+{
+    var r = Start();
+    for (var t = 1; t < 9000; t += 16)
+        True(r.Next(t, true, true, true, false, false) != MarketboardSearchStep.FillSearch);
+    Expect(r.Next(10000, true, true, true, false, false), MarketboardSearchStep.TimedOut);
 });
 Check("Select before interacting with a nearby board", () =>
 {
-    var r = Start(); Expect(r.Next(1, true, false, true, true), MarketboardSearchStep.SelectBoard);
-    Expect(r.Next(2, true, false, true, true), MarketboardSearchStep.InteractWithBoard);
+    var r = Start(); Expect(r.Next(1, true, false, false, true, true), MarketboardSearchStep.SelectBoard);
+    Expect(r.Next(2, true, false, false, true, true), MarketboardSearchStep.InteractWithBoard);
 });
 Check("Board interaction is throttled and retried", () =>
 {
-    var r = Start(); r.Next(1, true, false, true, true); r.Next(2, true, false, true, true);
-    Expect(r.Next(2501, true, false, true, true), MarketboardSearchStep.Wait);
-    Expect(r.Next(2502, true, false, true, true), MarketboardSearchStep.SelectBoard);
-    Expect(r.Next(2503, true, false, true, true), MarketboardSearchStep.InteractWithBoard);
+    var r = Start(); r.Next(1, true, false, false, true, true); r.Next(2, true, false, false, true, true);
+    Expect(r.Next(2501, true, false, false, true, true), MarketboardSearchStep.Wait);
+    Expect(r.Next(2502, true, false, false, true, true), MarketboardSearchStep.SelectBoard);
+    Expect(r.Next(2503, true, false, false, true, true), MarketboardSearchStep.InteractWithBoard);
 });
-Check("Opening only succeeds after the search window is ready", () =>
+Check("Opening only searches after the search window is ready and settled", () =>
 {
-    var r = Start(); r.Next(1, true, false, true, true); r.Next(2, true, false, true, true);
-    True(r.Pending); Expect(r.Next(3, true, true, false, false), MarketboardSearchStep.FillSearch); True(!r.Pending);
+    var r = Start(); r.Next(1, true, false, false, true, true); r.Next(2, true, false, false, true, true);
+    Expect(r.Next(3, true, false, true, false, false), MarketboardSearchStep.Wait); True(r.Pending);
+    Expect(r.Next(3 + S, true, false, true, false, false), MarketboardSearchStep.FillSearch); True(!r.Pending);
 });
 Check("Opening times out and cannot search afterward", () =>
 {
-    var r = Start(); Expect(r.Next(10000, true, false, false, false), MarketboardSearchStep.TimedOut);
-    Expect(r.Next(10001, true, true, false, false), MarketboardSearchStep.Idle);
+    var r = Start(); Expect(r.Next(10000, true, false, false, false, false), MarketboardSearchStep.TimedOut);
+    Expect(r.Next(10001, true, false, true, false, false), MarketboardSearchStep.Idle);
 });
 Check("Context change cancels before search even if a window is ready", () =>
 {
-    var r = Start(); Expect(r.Next(1, false, true, true, true), MarketboardSearchStep.Cancelled); True(!r.Pending);
+    var r = Start(); Expect(r.Next(1, false, true, true, true, true), MarketboardSearchStep.Cancelled); True(!r.Pending);
 });
 Check("Unrelated occupied interactions are not interrupted", () =>
 {
-    var r = Start(); Expect(r.Next(1, true, false, true, false), MarketboardSearchStep.Wait);
+    var r = Start(); Expect(r.Next(1, true, false, false, true, false), MarketboardSearchStep.Wait);
 });
 Check("A disappearing board waits rather than issuing an interaction", () =>
 {
-    var r = Start(); r.Next(1, true, false, true, true);
-    Expect(r.Next(2, true, false, false, true), MarketboardSearchStep.Wait);
+    var r = Start(); r.Next(1, true, false, false, true, true);
+    Expect(r.Next(2, true, false, false, false, true), MarketboardSearchStep.Wait);
 });
 Check("Plugin disposal cancels a pending request", () =>
 {
-    var r = Start(); r.Cancel(); Expect(r.Next(1, true, true, true, true), MarketboardSearchStep.Idle);
+    var r = Start(); r.Cancel(); Expect(r.Next(1, true, true, true, true, true), MarketboardSearchStep.Idle);
+});
+Check("Search text is capped at the game's 40-character box", () =>
+{
+    True(MarketboardSearchText.Limit("  Iron Ore  ") == "Iron Ore");
+    var exact = new string('a', 40);
+    True(MarketboardSearchText.Limit(exact) == exact);
+    True(MarketboardSearchText.Limit(new string('b', 55)).Length == 40);
+    True(MarketboardSearchText.Limit(new string('c', 39) + " Dye") == new string('c', 39));
+    True(MarketboardSearchText.Limit(new string('d', 39) + "\U0001F600x").Length == 39);
 });
 Check("Localized board names ignore display capitalization", () =>
 {
