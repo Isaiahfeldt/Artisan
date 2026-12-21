@@ -54,8 +54,12 @@ internal static unsafe class IngredientMarketboardSearch
             return "Wait until your character is available and outside combat/crafting.";
         if (P.TM.IsBusy || P.CTM.IsBusy || RetainerInfo.TM.IsBusy || CraftingListUI.Processing)
             return "Finish or stop Artisan's current operation first.";
-        if (Visible("SelectYesno") || Visible("ItemSearchResult"))
-            return "Close the current listing or confirmation window first.";
+        if (Visible("SelectYesno"))
+            return "Close the confirmation window first.";
+        // Artisan only closes listings that belong to the marketboard search window,
+        // not ones opened from elsewhere (for example a retainer's price comparison).
+        if (Visible("ItemSearchResult") && !Loaded("ItemSearch"))
+            return "Close the current listing window first.";
         if (SearchReady()) return null;
         if (GenericHelpers.IsOccupied()) return "Finish the current game interaction first.";
         return FindBoard() != null ? null : "Open the marketboard or stand within reach of one.";
@@ -73,6 +77,11 @@ internal static unsafe class IngredientMarketboardSearch
         // Called only from the ingredient UI; relinquish ImGui keyboard focus.
         ImGui.SetWindowFocus((string?)null);
     }
+
+    private static bool Loaded(string name) =>
+        GenericHelpers.TryGetAddonByName<AtkUnitBase>(name, out var addon) && addon != null;
+
+    private static bool ListingOpen() => Visible("ItemSearchResult") && Loaded("ItemSearch");
 
     private static bool Visible(string name) =>
         GenericHelpers.TryGetAddonByName<AtkUnitBase>(name, out var addon) && addon->IsVisible;
@@ -116,12 +125,14 @@ internal static unsafe class IngredientMarketboardSearch
                 && territory == Svc.ClientState.TerritoryType && !Svc.Condition[ConditionFlag.InCombat]
                 && !Svc.Condition[ConditionFlag.BetweenAreas] && !Svc.Condition[ConditionFlag.BetweenAreas51]
                 && !Svc.Condition[ConditionFlag.Crafting] && !Svc.Condition[ConditionFlag.WatchingCutscene]
-                && !Svc.Condition[ConditionFlag.WatchingCutscene78] && !Visible("SelectYesno") && !Visible("ItemSearchResult")
+                && !Svc.Condition[ConditionFlag.WatchingCutscene78] && !Visible("SelectYesno")
+                && (!Visible("ItemSearchResult") || Loaded("ItemSearch"))
                 && WindowFunctions.ApplicationIsActivated()
                 && !P.TM.IsBusy && !P.CTM.IsBusy && !RetainerInfo.TM.IsBusy && !CraftingListUI.Processing;
-            var ready = SearchReady();
-            var board = ready ? null : FindBoard();
-            switch (Request.Next(Environment.TickCount64, valid, ready, board != null, !GenericHelpers.IsOccupied()))
+            var listing = ListingOpen();
+            var ready = !listing && SearchReady();
+            var board = ready || listing ? null : FindBoard();
+            switch (Request.Next(Environment.TickCount64, valid, listing, ready, board != null, !GenericHelpers.IsOccupied()))
             {
                 case MarketboardSearchStep.SelectBoard:
                     Svc.Targets.Target = board;
@@ -133,14 +144,32 @@ internal static unsafe class IngredientMarketboardSearch
                         else TargetSystem.Instance()->InteractWithObject((GameObject*)board.Address, false);
                     }
                     break;
+                case MarketboardSearchStep.CloseListing:
+                    // Hide the open listing the same way HaselTweaks' "Search the markets" does;
+                    // the search window underneath stays open.
+                    if (GenericHelpers.TryGetAddonByName<AtkUnitBase>("ItemSearchResult", out var listingAddon) && listingAddon->IsVisible)
+                        listingAddon->Hide2();
+                    break;
                 case MarketboardSearchStep.FillSearch:
-                    if (GenericHelpers.TryGetAddonByName<AddonItemSearch>("ItemSearch", out var addon))
+                    if (GenericHelpers.TryGetAddonByName<AddonItemSearch>("ItemSearch", out var addon) && SearchReady())
                     {
-                        // Use only the text component API: no Utf8String field or agent writes.
-                        addon->SearchTextInput->SetText(searchName);
-                        var inputNode = InputCollisionNode(addon);
-                        if (inputNode != null) addon->SetFocusNode(inputNode);
+                        // Only the text component API: no Utf8String field or agent writes.
+                        addon->SearchTextInput->SetText(MarketboardSearchText.Limit(searchName));
+                        if (P.Config.MarketboardAutoSubmit)
+                        {
+                            // The game's own search routine, bound by Dalamud's FFXIVClientStructs.
+                            // Reset to the plain search mode first so a stale category filter
+                            // cannot be applied to the new text.
+                            addon->SetModeFilter(AddonItemSearch.SearchMode.Normal, -1);
+                            addon->RunSearch(false);
+                        }
+                        else
+                        {
+                            var inputNode = InputCollisionNode(addon);
+                            if (inputNode != null) addon->SetFocusNode(inputNode);
+                        }
                     }
+                    else Svc.Chat.PrintError("[Artisan] The marketboard search window closed before the search could run.");
                     break;
                 case MarketboardSearchStep.Cancelled:
                     Svc.Chat.PrintError("[Artisan] Marketboard search cancelled because the character or game interaction changed.");

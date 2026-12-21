@@ -523,7 +523,7 @@ namespace Artisan.UI.Tables
 
                 using var tt = ImRaii.Tooltip();
                 ImGui.TextUnformatted(string.Format(ListsStrings.UsedInX, sb.ToString().TrimEnd()));
-                ImGui.TextUnformatted("Ctrl+left-click: fill in-game marketboard. Shift+left-click: copy name. Submit search manually.");
+                ImGui.TextUnformatted("Ctrl+left-click: search the in-game marketboard. Shift+left-click: copy name.");
             }
 
             DrawMenu(popupId, item);
